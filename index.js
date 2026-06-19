@@ -160,11 +160,15 @@ async function processOutbox(sock) {
   return { processed, failed };
 }
 
+let loggedOutOnce = false;
+
 // ─── Main Bot ────────────────────────────────────────────────────────────────
 
 async function startBot() {
-  // Try to restore session from SESSION_ID
-  restoreSession();
+  // Try to restore session from SESSION_ID (only if not previously logged out)
+  if (!loggedOutOnce) {
+    restoreSession();
+  }
 
   // Ensure session dir exists
   if (!fs.existsSync(SESSION_DIR)) {
@@ -234,7 +238,7 @@ async function startBot() {
       console.log('[CONN] Connection closed. Reason code: ' + reason);
 
       if (reason === DisconnectReason.loggedOut) {
-        console.log('[CONN] Session LOGGED OUT. Clearing session and restarting...');
+        console.log('[CONN] Session LOGGED OUT (401).');
         // Clear session dir
         try {
           const files = fs.readdirSync(SESSION_DIR);
@@ -242,11 +246,20 @@ async function startBot() {
             fs.unlinkSync(path.join(SESSION_DIR, f));
           }
         } catch (_) {}
-        // Restart
-        setTimeout(startBot, 3000);
+
+        if (!loggedOutOnce) {
+          loggedOutOnce = true;
+          console.log('[CONN] SESSION_ID is invalid. Generating new QR for pairing...');
+          console.log('[CONN] Scan the QR code in WhatsApp > Linked Devices > Link a Device');
+          // Restart once to generate fresh QR (without trying old SESSION_ID)
+          setTimeout(startBot, 2000);
+        } else {
+          console.log('[CONN] Waiting 60s before retry (scan QR code from Railway logs)...');
+          setTimeout(startBot, 60000);
+        }
       } else {
-        console.log('[CONN] Reconnecting...');
-        setTimeout(startBot, 3000);
+        console.log('[CONN] Reconnecting in 5s...');
+        setTimeout(startBot, 5000);
       }
     }
   });

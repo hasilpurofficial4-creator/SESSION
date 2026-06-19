@@ -1,8 +1,5 @@
 /**
- * SendOutbox Command
- * 
- * Processes the message queue in data/outbox.json and sends
- * pending messages via the bot's WhatsApp connection.
+ * SendOutbox Command - Processes message queue for Banu Saeed Hospital
  * 
  * Usage:
  *   .sendoutbox        - Process queue once
@@ -53,15 +50,14 @@ async function processQueue(sock) {
       entry.sentAt = new Date().toISOString();
       entry.error = null;
       processed++;
-      console.log(`[OUTBOX] Sent to +${entry.to} (${entry.id})`);
+      console.log('[OUTBOX] Sent to +' + entry.to);
     } catch (err) {
       entry.error = err.message;
       failed++;
-      console.error(`[OUTBOX] Failed to send to +${entry.to}: ${err.message}`);
+      console.error('[OUTBOX] Failed: ' + err.message);
     }
   }
 
-  // Clean old sent messages (older than 1 hour)
   const cleaned = outbox.filter(m => {
     if (!m.sent) return true;
     return (Date.now() - new Date(m.sentAt).getTime()) < 3600000;
@@ -71,111 +67,74 @@ async function processQueue(sock) {
   return { processed, failed };
 }
 
-// Bot passes (sock, chatId, message, match) where match is the text after the command
-async function sendOutboxCommand(sock, chatId, message, match) {
-  const subCommand = (match || '').trim().toLowerCase();
+// 3-argument signature matching other bot commands like ping, alive
+async function sendoutboxCommand(sock, chatId, message) {
+  // Extract subcommand from message text: ".sendoutbox auto" -> "auto"
+  const text = message.message?.conversation 
+    || message.message?.extendedTextMessage?.text 
+    || '';
+  const parts = text.trim().split(/\s+/);
+  const subCommand = (parts[1] || '').toLowerCase();
 
   try {
-    // Status
     if (subCommand === 'status') {
       const outbox = readOutbox();
       const pending = outbox.filter(m => !m.sent).length;
       const sent = outbox.filter(m => m.sent).length;
-      const autoStatus = autoInterval ? 'Running (every 15s)' : 'Stopped';
+      const autoStatus = autoInterval ? 'Running (15s)' : 'Stopped';
 
       await sock.sendMessage(chatId, {
-        text: [
-          '*BANU SAEED HOSPITAL*',
-          '━━━━━━━━━━━━━━━━━━━',
-          '*MESSAGE QUEUE STATUS*',
-          '',
-          `Pending: *${pending}*`,
-          `Sent (recent): *${sent}*`,
-          `Auto-send: ${autoStatus}`,
-          '',
-          '*Commands:*',
-          '.sendoutbox - Process queue now',
-          '.sendoutbox auto - Auto-send every 15s',
-          '.sendoutbox stop - Stop auto-send',
-          '━━━━━━━━━━━━━━━━━━━',
-        ].join('\n')
+        text: '*BANU SAEED HOSPITAL*\n\nPending: *' + pending + '*\nSent: *' + sent + '*\nAuto: ' + autoStatus + '\n\n.sendoutbox - process now\n.sendoutbox auto - auto every 15s\n.sendoutbox stop - stop auto'
       });
       return;
     }
 
-    // Start auto-processing
     if (subCommand === 'auto') {
       if (autoInterval) {
-        await sock.sendMessage(chatId, { text: 'Auto-send is already running!' });
+        await sock.sendMessage(chatId, { text: 'Auto-send already running!' });
         return;
       }
 
       autoInterval = setInterval(async () => {
         try {
-          const result = await processQueue(sock);
-          if (result.processed > 0) {
-            console.log(`[AUTO-OUTBOX] Processed ${result.processed} messages, ${result.failed} failed`);
-          }
+          const r = await processQueue(sock);
+          if (r.processed > 0) console.log('[AUTO-OUTBOX] Sent ' + r.processed);
         } catch (err) {
-          console.error('[AUTO-OUTBOX] Error:', err.message);
+          console.error('[AUTO-OUTBOX] Error: ' + err.message);
         }
       }, 15000);
 
-      // Also process immediately
       const result = await processQueue(sock);
-
       await sock.sendMessage(chatId, {
-        text: [
-          '*BANU SAEED HOSPITAL*',
-          '━━━━━━━━━━━━━━━━━━━',
-          '*AUTO-SEND ENABLED*',
-          '',
-          `Processed now: *${result.processed}* sent, *${result.failed}* failed`,
-          'Will auto-check every *15 seconds*',
-          '',
-          'Use .sendoutbox stop to disable',
-          '━━━━━━━━━━━━━━━━━━━',
-        ].join('\n')
+        text: '*AUTO-SEND ENABLED*\nProcessed: *' + result.processed + '* sent, *' + result.failed + '* failed\nAuto-check every 15s\n\n.sendoutbox stop to disable'
       });
       return;
     }
 
-    // Stop auto-processing
     if (subCommand === 'stop') {
       if (autoInterval) {
         clearInterval(autoInterval);
         autoInterval = null;
         await sock.sendMessage(chatId, { text: 'Auto-send *stopped*.' });
       } else {
-        await sock.sendMessage(chatId, { text: 'Auto-send is not running.' });
+        await sock.sendMessage(chatId, { text: 'Auto-send not running.' });
       }
       return;
     }
 
-    // Default: process queue once
+    // Default: process once
     const result = await processQueue(sock);
     const outbox = readOutbox();
     const pending = outbox.filter(m => !m.sent).length;
 
     await sock.sendMessage(chatId, {
-      text: [
-        '*BANU SAEED HOSPITAL*',
-        '━━━━━━━━━━━━━━━━━━━',
-        '*QUEUE PROCESSED*',
-        '',
-        `Sent: *${result.processed}*`,
-        `Failed: *${result.failed}*`,
-        `Still pending: *${pending}*`,
-        '',
-        'Use .sendoutbox auto for automatic sending',
-        '━━━━━━━━━━━━━━━━━━━',
-      ].join('\n')
+      text: '*QUEUE PROCESSED*\nSent: *' + result.processed + '*\nFailed: *' + result.failed + '*\nPending: *' + pending + '*\n\nUse .sendoutbox auto for auto-send'
     });
 
   } catch (error) {
-    console.error('Error in sendoutbox command:', error);
-    await sock.sendMessage(chatId, { text: `Error: ${error.message}` });
+    console.error('[OUTBOX CMD] Error:', error);
+    await sock.sendMessage(chatId, { text: 'Error: ' + error.message });
   }
 }
 
-module.exports = sendOutboxCommand;
+module.exports = sendoutboxCommand;

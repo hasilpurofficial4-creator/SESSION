@@ -33,6 +33,7 @@ async function pingCommand(sock, chatId, message) {
 
         const ramUsage = `${formatBytes(os.totalmem() - os.freemem())} / ${formatBytes(os.totalmem())}`;
         const response =
+            `*BANU SAEED HOSPITAL - Bot Test*\n\n` +
             `*${t.ping_pong}*\n` +
             `${t.ping_response} *${latency}* ${t.ping_seconds}\n\n` +
             `*💻 ${settings.botName || "Queen Riam"}* ${t.ping_server_info}\n` +

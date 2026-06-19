@@ -235,10 +235,14 @@ function startBot() {
   console.log('[BOT] Starting WhatsApp bot (index.js)... (attempt ' + (restartCount + 1) + ')');
   parseBotOutput('Starting bot process...');
   
+  // Override PORT for the bot to prevent conflict with our Express server
+  // The bot's obfuscated code also starts Express on process.env.PORT
+  const botEnv = { ...process.env, PORT: '3001' };
+  
   botProcess = spawn('node', ['index.js'], {
     cwd: __dirname,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env }
+    env: botEnv
   });
 
   botProcess.stdout.on('data', (data) => {
@@ -302,13 +306,20 @@ async function runSenderCycle() {
   logSender('Starting sender cycle (' + pending.length + ' pending)...');
 
   try {
-    // Step 1: Stop the bot
-    logSender('Stopping bot...');
+    // Step 1: Stop the bot gracefully
+    logSender('Stopping bot gracefully...');
     botManuallyStopped = true;
     if (botProcess && !botProcess.killed) {
-      botProcess.kill('SIGTERM');
-      // Wait for process to fully exit
-      await new Promise(resolve => setTimeout(resolve, 3000));
+      // Send SIGINT for graceful shutdown (preserves session)
+      botProcess.kill('SIGINT');
+      // Wait for process to exit cleanly
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      // Force kill only if still running
+      if (botProcess && !botProcess.killed) {
+        logSender('Bot still running, sending SIGTERM...');
+        botProcess.kill('SIGTERM');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
     }
     botProcess = null;
     whatsappConnected = false;

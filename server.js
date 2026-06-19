@@ -1,10 +1,9 @@
 /**
- * Banu Saeed Hospital - WhatsApp API Server
+ * BANU SAEED HOSPITAL - WhatsApp API Server
  * 
  * Runs:
- *   1. Express HTTP API on process.env.PORT (for Vercel frontend)
- *   2. The obfuscated WhatsApp bot (index.js) as a child process
- *   3. Auto-clears invalid sessions and exposes QR for re-pairing
+ *   1. Express HTTP API on process.env.PORT (for Vercel frontend to call)
+ *   2. Clean WhatsApp bot (index.js) as child process with auto-send
  */
 
 const express = require('express');
@@ -22,8 +21,6 @@ const OUTBOX_PATH = path.join(__dirname, 'data', 'outbox.json');
 
 let whatsappConnected = false;
 let botLogs = [];
-let lastQrCode = null;
-let sessionLoggedOut = false;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -34,9 +31,7 @@ function readOutbox() {
       return [];
     }
     return JSON.parse(fs.readFileSync(OUTBOX_PATH, 'utf8'));
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 function writeOutbox(data) {
@@ -68,7 +63,6 @@ app.get('/', (req, res) => {
     status: 'online',
     service: 'Banu Saeed Hospital WhatsApp API',
     whatsappConnected,
-    sessionLoggedOut,
     uptime: Math.floor(process.uptime()) + 's',
     pendingMessages: pending
   });
@@ -84,7 +78,6 @@ app.get('/status', (req, res) => {
     online: true,
     botRunning: botProcess ? !botProcess.killed : false,
     whatsappConnected,
-    sessionLoggedOut,
     pendingMessages: pending,
     sentMessages: sent,
     adminNumber: ADMIN_NUMBER,
@@ -93,7 +86,7 @@ app.get('/status', (req, res) => {
   });
 });
 
-// ─── Send Message ────────────────────────────────────────────────────────────
+// ─── Send Message (queues for bot to auto-send) ─────────────────────────────
 
 app.post('/send', authMiddleware, (req, res) => {
   try {
@@ -118,61 +111,8 @@ app.post('/send', authMiddleware, (req, res) => {
     const cleaned = outbox.filter(m => !m.sent || (Date.now() - new Date(m.sentAt).getTime() < 3600000));
     writeOutbox(cleaned.length > 200 ? cleaned.slice(-200) : cleaned);
 
-    console.log('[QUEUE] Message queued for +' + target);
-    res.json({ success: true, message: 'Message queued for delivery to +' + target, id: entry.id });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// ─── QR Code endpoint (for re-pairing) ──────────────────────────────────────
-
-app.get('/qrcode', (req, res) => {
-  if (whatsappConnected) {
-    return res.json({ status: 'connected', message: 'WhatsApp is already connected. No pairing needed.' });
-  }
-  if (lastQrCode) {
-    return res.json({ status: 'waiting', qr: lastQrCode, message: 'Scan this QR code in WhatsApp > Linked Devices > Link a Device' });
-  }
-  res.json({ status: sessionLoggedOut ? 'logged_out' : 'no_qr', message: 'No QR code available yet. The bot may be starting up.' });
-});
-
-// ─── Clear session and restart (for re-pairing) ─────────────────────────────
-
-app.post('/clear-session', authMiddleware, (req, res) => {
-  try {
-    // Clear all possible session directories
-    const sessionDirs = [
-      path.join(__dirname, 'session'),
-      path.join(__dirname, 'database', 'sessions'),
-      path.join(__dirname, 'auth_info_baileys'),
-    ];
-    
-    let cleared = [];
-    for (const dir of sessionDirs) {
-      if (fs.existsSync(dir)) {
-        const files = fs.readdirSync(dir);
-        for (const file of files) {
-          const fp = path.join(dir, file);
-          try { fs.unlinkSync(fp); } catch (_) {}
-        }
-        cleared.push(dir);
-      }
-    }
-
-    sessionLoggedOut = false;
-    lastQrCode = null;
-
-    // Restart bot to generate new QR
-    if (botProcess && !botProcess.killed) {
-      botProcess.kill('SIGINT');
-    }
-
-    res.json({
-      success: true,
-      message: 'Session cleared. Bot will restart and generate a new QR code. Check /qrcode endpoint.',
-      clearedDirs: cleared
-    });
+    console.log('[QUEUE] Queued for +' + target + ' (' + entry.id + ')');
+    res.json({ success: true, message: 'Message queued for +' + target, id: entry.id });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -183,7 +123,7 @@ app.post('/clear-session', authMiddleware, (req, res) => {
 app.post('/pair', authMiddleware, (req, res) => {
   res.json({
     success: true,
-    message: 'To link WhatsApp: 1) Call POST /clear-session to clear old session 2) Wait 30s 3) Check GET /qrcode for QR code 4) Scan in WhatsApp > Linked Devices'
+    message: 'Check Railway logs for QR code. Scan in WhatsApp > Linked Devices > Link a Device.'
   });
 });
 
@@ -194,7 +134,6 @@ app.get('/debug', (req, res) => {
     online: true,
     botRunning: botProcess ? !botProcess.killed : false,
     whatsappConnected,
-    sessionLoggedOut,
     uptime: Math.floor(process.uptime()) + 's',
     nodeVersion: process.version,
     env: {
@@ -207,7 +146,7 @@ app.get('/debug', (req, res) => {
   });
 });
 
-// ─── Start Express Server ────────────────────────────────────────────────────
+// ─── Start Server ────────────────────────────────────────────────────────────
 
 let botProcess = null;
 
@@ -221,93 +160,36 @@ app.listen(PORT, () => {
   startBot();
 });
 
-// ─── Bot Process Management ──────────────────────────────────────────────────
-
-const CONNECTED_KEYWORDS = [
-  'connection open', 'connection: open', 'connected', 'logged in',
-  'connection resumed', 'auth complete', 'session loaded',
-  'bot started', 'queen riam', 'ready', 'online',
-  'bot connected successfully'
-];
-const DISCONNECTED_KEYWORDS = [
-  'connection closed', 'connection lost', 'disconnected',
-  'logged out', 'session expired', 'invalid session',
-  'waiting for', 'scan qr', 'pairing code'
-];
+// ─── Bot Process ─────────────────────────────────────────────────────────────
 
 function parseBotOutput(text) {
   const lower = text.toLowerCase();
-  
-  // Detect QR code in output (common patterns)
-  if (text.includes('QR') || text.includes('qr') || text.includes('█') || text.match(/^[0-9A-F]{4}-[0-9A-F]{4}/i)) {
-    lastQrCode = text;
-    console.log('[QR] QR code detected in bot output');
-  }
 
-  // Detect pairing code
-  if (text.match(/pairing code[:\s]*[0-9A-Z]{8}/i)) {
-    console.log('[PAIR] Pairing code detected:', text);
-    lastQrCode = text;
-  }
-
-  if (CONNECTED_KEYWORDS.some(kw => lower.includes(kw))) {
+  if (lower.includes('connected') || lower.includes('connection open') || lower.includes('bot connected')) {
     if (!whatsappConnected) {
       whatsappConnected = true;
-      sessionLoggedOut = false;
       console.log('[STATUS] WhatsApp CONNECTED');
     }
   }
 
   if (lower.includes('logged out') || lower.includes('401')) {
-    if (!sessionLoggedOut) {
-      sessionLoggedOut = true;
-      whatsappConnected = false;
-      console.log('[STATUS] Session LOGGED OUT - re-pairing needed');
-    }
-  }
-
-  if (DISCONNECTED_KEYWORDS.some(kw => lower.includes(kw))) {
     if (whatsappConnected) {
       whatsappConnected = false;
-      console.log('[STATUS] WhatsApp DISCONNECTED');
+      console.log('[STATUS] WhatsApp DISCONNECTED (logged out)');
     }
   }
 
-  botLogs.push(text.substring(0, 200));
+  botLogs.push(text.substring(0, 300));
   if (botLogs.length > 50) botLogs.shift();
 }
 
 let restartCount = 0;
-let autoCleared = false;
 
 function startBot() {
   console.log('[BOT] Starting WhatsApp bot... (attempt ' + (restartCount + 1) + ')');
   parseBotOutput('Starting bot process...');
 
-  // If session was logged out, auto-clear it (once)
-  if (sessionLoggedOut && !autoCleared) {
-    autoCleared = true;
-    console.log('[BOT] Auto-clearing invalid session...');
-    const sessionDirs = [
-      path.join(__dirname, 'session'),
-      path.join(__dirname, 'database', 'sessions'),
-    ];
-    for (const dir of sessionDirs) {
-      try {
-        if (fs.existsSync(dir)) {
-          const files = fs.readdirSync(dir);
-          for (const file of files) {
-            try { fs.unlinkSync(path.join(dir, file)); } catch (_) {}
-          }
-          console.log('[BOT] Cleared: ' + dir);
-        }
-      } catch (_) {}
-    }
-    sessionLoggedOut = false;
-    lastQrCode = null;
-  }
-
-  // Override PORT for bot to prevent conflict with our Express server
+  // Set bot's PORT to avoid conflict with our Express
   const botEnv = { ...process.env, PORT: '3001' };
 
   botProcess = spawn('node', ['index.js'], {
@@ -335,8 +217,8 @@ function startBot() {
   botProcess.on('exit', (code) => {
     restartCount++;
     const delay = restartCount > 10 ? 30000 : 5000;
-    console.log('[BOT] Exited with code ' + code + ' (restart #' + restartCount + ')');
-    parseBotOutput('Bot exited with code ' + code + '. Restarting...');
+    console.log('[BOT] Exited code ' + code + ' (restart #' + restartCount + '). Retrying in ' + (delay/1000) + 's...');
+    parseBotOutput('Bot exited code ' + code);
     whatsappConnected = false;
     botProcess = null;
     setTimeout(startBot, delay);
@@ -344,12 +226,11 @@ function startBot() {
 
   botProcess.on('error', (err) => {
     restartCount++;
-    const delay = restartCount > 10 ? 30000 : 5000;
-    console.error('[BOT] Failed to start: ' + err.message);
-    parseBotOutput('Bot start failed: ' + err.message);
+    console.error('[BOT] Start error: ' + err.message);
+    parseBotOutput('Bot error: ' + err.message);
     whatsappConnected = false;
     botProcess = null;
-    setTimeout(startBot, delay);
+    setTimeout(startBot, 5000);
   });
 }
 
@@ -359,18 +240,15 @@ process.on('SIGTERM', () => {
   if (botProcess) botProcess.kill('SIGTERM');
   process.exit(0);
 });
-
 process.on('SIGINT', () => {
   if (botProcess) botProcess.kill('SIGTERM');
   process.exit(0);
 });
-
 process.on('uncaughtException', (err) => {
   console.error('[SERVER] Uncaught:', err.message);
-  parseBotOutput('Uncaught exception: ' + err.message);
+  parseBotOutput('Uncaught: ' + err.message);
 });
-
 process.on('unhandledRejection', (reason) => {
-  console.error('[SERVER] Unhandled rejection:', reason);
-  parseBotOutput('Unhandled rejection: ' + reason);
+  console.error('[SERVER] Unhandled:', reason);
+  parseBotOutput('Unhandled: ' + reason);
 });

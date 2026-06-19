@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "id": "test-001",
+    "to": "923299931199",
+    "message": "🏥 *BANU SAEED HOSPITAL - Test*\n\n✅ Test notification from the system.\nThis confirms WhatsApp messaging is working.",
+    "createdAt": "2026-06-17T12:00:00.000Z",
+    "sent": false
+  }
+]
